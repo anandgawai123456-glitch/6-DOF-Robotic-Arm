@@ -1,5 +1,7 @@
 # 6-DOF Robotic Arm with Gripper
 
+ video: https://drive.google.com/file/d/1zKJP4VXhTDVj2gjk4NMyp8ULqEbR9Nxk/view?usp=sharing
+
 A 6-axis robotic arm built from custom STL meshes, with:
 
 - a **MuJoCo** simulation (kinematic control, inverse kinematics, recorder/playback),
