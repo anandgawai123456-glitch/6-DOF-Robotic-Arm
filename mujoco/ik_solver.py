@@ -14,7 +14,7 @@ tcp_id = mujoco.mj_name2id(
 
 
 def forward_kinematics(q):
-    data.qpos[:] = q
+    data.qpos[:6] = q
     mujoco.mj_forward(model, data)
 
     return data.site_xpos[tcp_id].copy()
@@ -35,7 +35,7 @@ def solve_ik(target_position, initial_q=None):
 
     for iteration in range(max_iterations):
 
-        data.qpos[:] = q
+        data.qpos[:6] = q
         mujoco.mj_forward(model, data)
 
         current_position = data.site_xpos[tcp_id].copy()
@@ -58,6 +58,7 @@ def solve_ik(target_position, initial_q=None):
         )
 
         # Damped least-squares
+        Jv = Jv[:, :6]  # arm joints only (gripper fingers excluded)
         A = Jv @ Jv.T + damping**2 * np.eye(3)
 
         dq = Jv.T @ np.linalg.solve(A, error)

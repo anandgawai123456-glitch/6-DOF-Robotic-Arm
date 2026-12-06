@@ -131,10 +131,6 @@
               file="joint5_part.stl"
               scale="10 10 10"/>
 
-        <mesh name="tool_mesh"
-              file="tool.stl"
-              scale="10 10 10"/>
-
     </asset>
 
 
@@ -429,8 +425,13 @@
                                                               material="mat_yellow"/>
 
 
+                                                        <!-- Fixed wrist housing: holds the joint-6 roll bearing -->
+                                                        <geom name="j6_housing" type="cylinder"
+                                                              fromto="-0.00003 0 0.0665  -0.00003 -0.057 0.0665" size="0.042"
+                                                              material="mat_blue_gray"/>
+
                                                         <!-- ================= -->
-                                                        <!-- TOOL / JOINT 6    -->
+                                                        <!-- JOINT 6 (WRIST ROLL) -->
                                                         <!-- ================= -->
 
                                                         <body name="tool0"
@@ -443,27 +444,26 @@
                                                                    damping="0.2"
                                                                    frictionloss="0.02"/>
 
-                                                            <inertial
-                                                                pos="-0.000155731 -0.03997625 -0.009860992"
-                                                                mass="0.6"
-                                                                fullinertia="
-                                                                    0.00281
-                                                                    0.00108
-                                                                    0.00241
-                                                                    0
-                                                                    0
-                                                                    0"/>
+                                                            <!-- Rolling part of the wrist: everything here is a child of joint_6
+                                                                 and is centred on the roll axis (tool0 local Y), so it spins in place. -->
 
+                                                            <inertial pos="0 -0.07 0" mass="0.4"
+                                                                      diaginertia="0.0005 0.0003 0.0005"/>
 
-                                                            <!-- ================= -->
-                                                            <!-- TOOL COLOR        -->
-                                                            <!-- ================= -->
+                                                            <!-- flange disc -->
+                                                            <geom name="j6_flange" type="cylinder"
+                                                                  fromto="0 -0.030 0  0 -0.045 0" size="0.045"
+                                                                  material="mat_blue_gray"/>
 
-                                                            <geom name="tool"
-                                                                  type="mesh"
-                                                                  mesh="tool_mesh"
-                                                                  pos="-0.086530924309 0.05092700 -1.62946440"
-                                                                  material="mat_tool"/>
+                                                            <!-- visible marker so the roll can be seen -->
+                                                            <geom name="j6_marker" type="box"
+                                                                  pos="0.034 -0.0375 0" size="0.009 0.0085 0.009"
+                                                                  material="mat_orange"/>
+
+                                                            <!-- neck between flange and gripper -->
+                                                            <geom name="j6_neck" type="cylinder"
+                                                                  fromto="0 -0.045 0  0 -0.102 0" size="0.022"
+                                                                  material="mat_dark_gray"/>
 
 
                                                             <!-- ================= -->
@@ -471,9 +471,58 @@
                                                             <!-- ================= -->
 
                                                             <site name="tcp"
-                                                                  pos="-0.086530924309 0.05092700 -1.62946440"
+                                                                  pos="0 -0.187 0"
                                                                   size="0.008"
                                                                   rgba="1 0 0 1"/>
+
+                                                            <!-- ================= -->
+                                                            <!-- GRIPPER           -->
+                                                            <!-- Mounted on the tool flange, fingers point along tool -Y.  -->
+                                                            <!-- finger joints: 0 = closed, 0.035 = fully open (metres)    -->
+                                                            <!-- ================= -->
+
+                                                            <body name="gripper_base" pos="0 -0.102 0">
+
+                                                                <inertial pos="0 -0.012 0" mass="0.15"
+                                                                          diaginertia="0.0001 0.0001 0.0001"/>
+
+                                                                <geom name="gripper_palm" type="box"
+                                                                      pos="0 -0.012 0"
+                                                                      size="0.050 0.012 0.030"
+                                                                      material="mat_dark_gray"/>
+
+                                                                <body name="finger_left" pos="0.008 -0.024 0">
+                                                                    <inertial pos="0 -0.04 0" mass="0.05"
+                                                                              diaginertia="0.00002 0.00002 0.00002"/>
+                                                                    <joint name="finger_left_joint" type="slide"
+                                                                           axis="1 0 0" range="0 0.035"
+                                                                           damping="0.5"/>
+                                                                    <geom name="finger_left_geom" type="box"
+                                                                          pos="0.006 -0.04 0"
+                                                                          size="0.006 0.040 0.015"
+                                                                          material="mat_orange"/>
+                                                                </body>
+
+                                                                <body name="finger_right" pos="-0.008 -0.024 0">
+                                                                    <inertial pos="0 -0.04 0" mass="0.05"
+                                                                              diaginertia="0.00002 0.00002 0.00002"/>
+                                                                    <joint name="finger_right_joint" type="slide"
+                                                                           axis="-1 0 0" range="0 0.035"
+                                                                           damping="0.5"/>
+                                                                    <geom name="finger_right_geom" type="box"
+                                                                          pos="-0.006 -0.04 0"
+                                                                          size="0.006 0.040 0.015"
+                                                                          material="mat_orange"/>
+                                                                </body>
+
+                                                                <site name="gripper_tip"
+                                                                      pos="0 -0.085 0"
+                                                                      size="0.006"
+                                                                      rgba="0 1 0 1"/>
+
+                                                            </body>
+
+
 
                                                         </body>
 
@@ -501,6 +550,35 @@
 
         </body>
 
+
+
+        <!-- ===================================================== -->
+        <!-- GRASP TEST OBJECTS (free bodies, names start object_) -->
+        <!-- Reachable with joints [a, 1.60, 0, 0, 0, 0], a = 0, 0.5, -0.5 -->
+        <!-- Placement pad is at a = -1.0.                          -->
+        <!-- ===================================================== -->
+
+        <body name="object_block_a" pos="0.0865 -1.306 0.05">
+            <freejoint name="object_block_a_joint"/>
+            <geom name="object_block_a_geom" type="box" size="0.02 0.02 0.05"
+                  mass="0.1" rgba="0.9 0.15 0.15 1"/>
+        </body>
+
+        <body name="object_block_b" pos="0.702 -1.105 0.05" euler="0 0 0.5">
+            <freejoint name="object_block_b_joint"/>
+            <geom name="object_block_b_geom" type="box" size="0.02 0.02 0.05"
+                  mass="0.1" rgba="0.15 0.4 0.9 1"/>
+        </body>
+
+        <body name="object_block_c" pos="-0.55 -1.188 0.05" euler="0 0 -0.5">
+            <freejoint name="object_block_c_joint"/>
+            <geom name="object_block_c_geom" type="box" size="0.03 0.03 0.05"
+                  mass="0.15" rgba="0.95 0.8 0.1 1"/>
+        </body>
+
+        <geom name="place_pad" type="box" pos="-1.052 -0.778 0.002" euler="0 0 -1.0"
+              size="0.07 0.07 0.002" rgba="0.2 0.8 0.3 0.6"
+              contype="0" conaffinity="0"/>
 
         <!-- ========================================================= -->
         <!-- LIGHTING                                                   -->

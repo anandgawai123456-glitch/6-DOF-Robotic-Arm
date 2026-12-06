@@ -27,3 +27,13 @@ mujoco/recording_*.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local backup and experimental versions
+*_backup.py
+*_pre_recorder.py
+*_no_gripper_backup.py
+*_old_tool_backup.xml
+
+# Python cache
+mujoco/__pycache__/
+*_backup.xml

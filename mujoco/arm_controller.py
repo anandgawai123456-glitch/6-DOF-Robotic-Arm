@@ -8,70 +8,7 @@ import numpy as np
 import mujoco
 import mujoco.viewer
 
-
-# ============================================================
-# CUSTOM 6-DOF ROBOTIC ARM
-# INTERACTIVE KINEMATIC CONTROLLER
-#
-# MODES
-#
-#   j = JOINT MODE
-#   w = WORLD XYZ MODE
-#   t = TOOL XYZ MODE
-#
-#
-# JOINT MODE
-#
-#   1-6   = select joint
-#   +     = positive joint movement
-#   -     = negative joint movement
-#
-#
-# WORLD MODE
-#
-#   x = +X
-#   X = -X
-#   y = +Y
-#   Y = -Y
-#   z = +Z
-#   Z = -Z
-#
-#
-# TOOL MODE
-#
-#   x = tool +X
-#   X = tool -X
-#   y = tool +Y
-#   Y = tool -Y
-#   z = tool +Z
-#   Z = tool -Z
-#
-#
-# OTHER
-#
-#   h = HOME
-#   q = EXIT
-#
-#
-# Cartesian control:
-#
-#   Cartesian target
-#          ↓
-#   Position error
-#          ↓
-#   MuJoCo Jacobian
-#          ↓
-#   Damped Least Squares IK
-#          ↓
-#   Bounded joint update
-#
-# IMPORTANT:
-#
-# This is a KINEMATIC controller.
-# It directly changes qpos.
-#
-# It is NOT a torque/actuator controller.
-# ============================================================
+from arm_trajectory import QuinticTrajectory
 
 
 # ============================================================
@@ -80,54 +17,17 @@ import mujoco.viewer
 
 MODEL_PATH = "mujoco/robotic_arm.xml"
 
-# Main controller loop
 DT = 0.02
 
-
-# ------------------------------------------------------------
-# Cartesian movement
-#
-# 5 mm per keyboard command
-# ------------------------------------------------------------
-
 XYZ_STEP = 0.005
-
-
-# ------------------------------------------------------------
-# Joint movement
-#
-# 5 degrees per keyboard command
-# ------------------------------------------------------------
-
 JOINT_STEP = np.deg2rad(5.0)
 
-
-# ------------------------------------------------------------
-# IK parameters
-# ------------------------------------------------------------
-
 DAMPING = 0.15
-
-# Fraction of the calculated IK update applied
 IK_STEP = 0.15
+IK_ITERATIONS = 1
 
-# Number of internal IK iterations per update
-IK_ITERATIONS = 12
-
-# Maximum movement of ANY joint during one controller update
-MAX_JOINT_STEP = np.deg2rad(2.0)
-
-
-# ------------------------------------------------------------
-# Position convergence
-# ------------------------------------------------------------
-
+MAX_JOINT_STEP = np.deg2rad(0.5)
 POSITION_TOLERANCE = 1e-4
-
-
-# ------------------------------------------------------------
-# Joint names
-# ------------------------------------------------------------
 
 JOINT_NAMES = [
     "joint_1",
@@ -146,19 +46,13 @@ JOINT_NAMES = [
 class Keyboard:
 
     def __init__(self):
-
         self.fd = sys.stdin.fileno()
-
-        self.old_settings = termios.tcgetattr(
-            self.fd
-        )
+        self.old_settings = termios.tcgetattr(self.fd)
 
     def start(self):
-
         tty.setcbreak(self.fd)
 
     def stop(self):
-
         termios.tcsetattr(
             self.fd,
             termios.TCSADRAIN,
@@ -175,7 +69,6 @@ class Keyboard:
         )
 
         if readable:
-
             return sys.stdin.read(1)
 
         return None
@@ -193,6 +86,15 @@ class ArmController:
         self.data = data
 
         # ----------------------------------------------------
+        # Validate robot model
+        # ----------------------------------------------------
+
+        if model.nq < 6 or model.nv < 6:
+            raise RuntimeError(
+                "Robot model must have at least six joint DOFs."
+            )
+
+        # ----------------------------------------------------
         # Find TCP site
         # ----------------------------------------------------
 
@@ -203,21 +105,15 @@ class ArmController:
         )
 
         if self.tcp_id < 0:
-
             raise RuntimeError(
                 "TCP site 'tcp' was not found."
             )
 
         # ----------------------------------------------------
-        # Mode
+        # Mode and joint selection
         # ----------------------------------------------------
 
         self.mode = "WORLD"
-
-        # ----------------------------------------------------
-        # Selected joint
-        # ----------------------------------------------------
-
         self.selected_joint = 0
 
         # ----------------------------------------------------
@@ -227,7 +123,13 @@ class ArmController:
         self.home = np.zeros(6)
 
         # ----------------------------------------------------
-        # Initial FK
+        # Trajectory generator
+        # ----------------------------------------------------
+
+        self.joint_trajectory = QuinticTrajectory()
+
+        # ----------------------------------------------------
+        # Initial forward kinematics
         # ----------------------------------------------------
 
         mujoco.mj_forward(
@@ -237,26 +139,44 @@ class ArmController:
 
         # ----------------------------------------------------
         # Cartesian target
-        #
-        # IMPORTANT:
-        #
-        # Target always starts exactly at the
-        # current TCP.
         # ----------------------------------------------------
 
         self.target_position = (
-            self.data.site_xpos[
-                self.tcp_id
-            ].copy()
+            self.data.site_xpos[self.tcp_id].copy()
         )
-
-        # ----------------------------------------------------
-        # Previous target
-        # ----------------------------------------------------
 
         self.last_target_position = (
             self.target_position.copy()
         )
+
+    # ========================================================
+    # RECORDED JOINT PLAYBACK
+    # ========================================================
+
+    def apply_recorded_joints(self, joint_positions):
+
+        positions = np.asarray(
+            joint_positions,
+            dtype=float
+        )
+
+        if positions.shape != (6,):
+            raise ValueError(
+                "Expected six joint positions."
+            )
+
+        self.joint_trajectory.cancel()
+
+        self.data.qpos[:6] = positions
+
+        self.apply_joint_limits()
+
+        mujoco.mj_forward(
+            self.model,
+            self.data
+        )
+
+        self.sync_target_to_tcp()
 
     # ========================================================
     # TCP POSITION
@@ -310,7 +230,6 @@ class ArmController:
             self.tcp_id
         )
 
-        # Only the first six DOFs belong to our arm.
         return jac_pos[:, :6]
 
     # ========================================================
@@ -321,13 +240,8 @@ class ArmController:
 
         for i in range(6):
 
-            low = self.model.jnt_range[
-                i, 0
-            ]
-
-            high = self.model.jnt_range[
-                i, 1
-            ]
+            low = self.model.jnt_range[i, 0]
+            high = self.model.jnt_range[i, 1]
 
             self.data.qpos[i] = np.clip(
                 self.data.qpos[i],
@@ -335,8 +249,12 @@ class ArmController:
                 high
             )
 
+    def get_joint_limits(self):
+
+        return self.model.jnt_range[:6].copy()
+
     # ========================================================
-    # NUMERICAL IK
+    # NUMERICAL INVERSE KINEMATICS
     # ========================================================
 
     def solve_ik(self, target):
@@ -346,20 +264,17 @@ class ArmController:
             dtype=float
         )
 
-        for _ in range(IK_ITERATIONS):
+        if target.shape != (3,):
+            raise ValueError(
+                "Cartesian target must contain three values."
+            )
 
-            # ------------------------------------------------
-            # Forward kinematics
-            # ------------------------------------------------
+        for _ in range(IK_ITERATIONS):
 
             mujoco.mj_forward(
                 self.model,
                 self.data
             )
-
-            # ------------------------------------------------
-            # Current TCP
-            # ------------------------------------------------
 
             current = (
                 self.data.site_xpos[
@@ -367,77 +282,39 @@ class ArmController:
                 ].copy()
             )
 
-            # ------------------------------------------------
-            # Cartesian error
-            # ------------------------------------------------
-
             error = target - current
 
-            error_norm = np.linalg.norm(
-                error
-            )
-
-            # ------------------------------------------------
-            # Already close enough
-            # ------------------------------------------------
+            error_norm = np.linalg.norm(error)
 
             if error_norm < POSITION_TOLERANCE:
-
                 break
-
-            # ------------------------------------------------
-            # Jacobian
-            # ------------------------------------------------
 
             J = self.get_position_jacobian()
 
-            # ------------------------------------------------
-            # Damped Least Squares
-            #
-            # dq =
-            #
-            # J^T (J J^T + λ²I)^-1 e
-            # ------------------------------------------------
+            # Damped Least Squares:
+            # dq = J.T @ inv(J @ J.T + lambda^2 I) @ error
 
             A = (
                 J @ J.T
                 +
-                DAMPING**2
-                *
-                np.eye(3)
+                DAMPING**2 * np.eye(3)
             )
 
             try:
 
                 dq = (
                     J.T
-                    @
-                    np.linalg.solve(
-                        A,
-                        error
-                    )
+                    @ np.linalg.solve(A, error)
                 )
 
             except np.linalg.LinAlgError:
 
-                print(
-                    "\nIK matrix solve failed."
-                )
-
+                print("\nIK matrix solve failed.")
                 break
-
-            # ------------------------------------------------
-            # Scale IK update
-            # ------------------------------------------------
 
             dq *= IK_STEP
 
-            # ------------------------------------------------
-            # CRITICAL SAFETY LIMIT
-            #
-            # Never allow one joint to move more than
-            # MAX_JOINT_STEP in one update.
-            # ------------------------------------------------
+            # Limit maximum movement per joint per update
 
             largest_step = np.max(
                 np.abs(dq)
@@ -446,26 +323,12 @@ class ArmController:
             if largest_step > MAX_JOINT_STEP:
 
                 dq *= (
-                    MAX_JOINT_STEP
-                    /
-                    largest_step
+                    MAX_JOINT_STEP / largest_step
                 )
-
-            # ------------------------------------------------
-            # Apply joint update
-            # ------------------------------------------------
 
             self.data.qpos[:6] += dq
 
-            # ------------------------------------------------
-            # Apply joint limits
-            # ------------------------------------------------
-
             self.apply_joint_limits()
-
-            # ------------------------------------------------
-            # Update FK
-            # ------------------------------------------------
 
             mujoco.mj_forward(
                 self.model,
@@ -475,88 +338,230 @@ class ArmController:
         return self.data.qpos[:6].copy()
 
     # ========================================================
-    # MOVE WORLD
+    # SMOOTH CARTESIAN MOVE (IK goal + quintic joint trajectory)
     # ========================================================
 
-    def move_world(
+    def solve_ik_goal(self, target, max_iterations=400, tolerance=5e-4):
+        """Solve IK on a scratch copy; returns (q, error_m)."""
+
+        target = np.asarray(target, dtype=float)
+
+        scratch = mujoco.MjData(self.model)
+        scratch.qpos[:] = self.data.qpos
+        q = scratch.qpos[:6].copy()
+
+        low = self.model.jnt_range[:6, 0]
+        high = self.model.jnt_range[:6, 1]
+
+        error_norm = np.inf
+
+        for _ in range(max_iterations):
+
+            scratch.qpos[:6] = q
+            mujoco.mj_forward(self.model, scratch)
+
+            error = target - scratch.site_xpos[self.tcp_id]
+            error_norm = np.linalg.norm(error)
+
+            if error_norm < tolerance:
+                break
+
+            jac_pos = np.zeros((3, self.model.nv))
+            jac_rot = np.zeros((3, self.model.nv))
+
+            mujoco.mj_jacSite(
+                self.model, scratch, jac_pos, jac_rot, self.tcp_id
+            )
+
+            J = jac_pos[:, :6]
+
+            dq = J.T @ np.linalg.solve(
+                J @ J.T + 0.02**2 * np.eye(3), error
+            )
+
+            q = np.clip(q + 0.5 * dq, low, high)
+
+        return q, float(error_norm)
+
+    def move_to_cartesian(self, target, duration=None):
+        """Smoothly (quintic) move the TCP to a world XYZ target.
+
+        Returns True if the target is reachable and motion started.
+        """
+
+        target = np.asarray(target, dtype=float)
+
+        q_goal, error = self.solve_ik_goal(target)
+
+        if error > 0.003:
+            print(f"\nTarget not reachable (IK error {error*1000:.1f} mm)")
+            return False
+
+        distance = np.linalg.norm(target - self.get_tcp_position())
+
+        if duration is None:
+            duration = max(0.8, 0.8 + 3.0 * distance)
+
+        self.joint_trajectory.start(
+            self.data.qpos[:6].copy(), q_goal, duration=duration
+        )
+
+        return True
+
+    # ========================================================
+    # SMOOTH JOINT TARGET
+    # ========================================================
+
+    def set_joint_target(
         self,
-        axis,
-        direction
+        index,
+        angle_rad,
+        duration=2.0
     ):
+
+        if not 0 <= index < 6:
+            raise ValueError(
+                "Joint index must be between 0 and 5."
+            )
+
+        start = self.data.qpos[:6].copy()
+        target = start.copy()
+
+        low = self.model.jnt_range[index, 0]
+        high = self.model.jnt_range[index, 1]
+
+        target[index] = np.clip(
+            angle_rad,
+            low,
+            high
+        )
+
+        self.joint_trajectory.start(
+            start,
+            target,
+            duration
+        )
+
+        self.mode = "JOINT"
+
+    # ========================================================
+    # STOP MOTION
+    # ========================================================
+
+    def stop_motion(self):
+
+        self.joint_trajectory.cancel()
+
+        self.sync_target_to_tcp()
+
+    # ========================================================
+    # CONTROLLER UPDATE
+    # ========================================================
+
+    def update(self, dt=DT):
+
+        # ----------------------------------------------------
+        # Smooth joint trajectory
+        # ----------------------------------------------------
+
+        if self.joint_trajectory.active:
+
+            position, finished = (
+                self.joint_trajectory.step(dt)
+            )
+
+            if position is not None:
+
+                self.data.qpos[:6] = position
+
+                self.apply_joint_limits()
+
+                mujoco.mj_forward(
+                    self.model,
+                    self.data
+                )
+
+            if finished:
+                self.sync_target_to_tcp()
+
+            return
+
+        # ----------------------------------------------------
+        # Cartesian inverse kinematics
+        # ----------------------------------------------------
+
+        if self.mode in ["WORLD", "TOOL"]:
+
+            tcp = self.get_tcp_position()
+
+            error = (
+                self.target_position - tcp
+            )
+
+            if np.linalg.norm(error) > POSITION_TOLERANCE:
+
+                self.solve_ik(
+                    self.target_position
+                )
+
+    # ========================================================
+    # WORLD MOVEMENT
+    # ========================================================
+
+    def move_world(self, axis, direction):
+
+        if axis not in [0, 1, 2]:
+            raise ValueError("Invalid Cartesian axis.")
+
+        self.joint_trajectory.cancel()
 
         self.target_position[axis] += (
             direction * XYZ_STEP
         )
 
     # ========================================================
-    # MOVE TOOL
+    # TOOL MOVEMENT
     # ========================================================
 
-    def move_tool(
-        self,
-        axis,
-        direction
-    ):
+    def move_tool(self, axis, direction):
 
-        # Current TCP orientation
+        if axis not in [0, 1, 2]:
+            raise ValueError("Invalid Cartesian axis.")
+
+        self.joint_trajectory.cancel()
+
         R = self.get_tcp_rotation()
 
-        # Movement in TCP local coordinates
         local_delta = np.zeros(3)
 
         local_delta[axis] = (
             direction * XYZ_STEP
         )
 
-        # Convert local movement to world frame
-        world_delta = (
-            R @ local_delta
-        )
+        world_delta = R @ local_delta
 
-        self.target_position += (
-            world_delta
-        )
+        self.target_position += world_delta
 
     # ========================================================
-    # JOINT CONTROL
+    # DIRECT JOINT MOVEMENT
     # ========================================================
 
     def move_joint(self, direction):
 
-        i = self.selected_joint
+        self.joint_trajectory.cancel()
 
-        # ----------------------------------------------------
-        # Direct joint movement
-        # ----------------------------------------------------
+        i = self.selected_joint
 
         self.data.qpos[i] += (
             direction * JOINT_STEP
         )
 
-        # ----------------------------------------------------
-        # Joint limits
-        # ----------------------------------------------------
-
         self.apply_joint_limits()
-
-        # ----------------------------------------------------
-        # FK
-        # ----------------------------------------------------
 
         mujoco.mj_forward(
             self.model,
             self.data
         )
-
-        # ----------------------------------------------------
-        # IMPORTANT:
-        #
-        # After manual joint movement, reset the Cartesian
-        # target to the NEW TCP.
-        #
-        # Otherwise WORLD mode would try to chase an old
-        # target and the robot could jump.
-        # ----------------------------------------------------
 
         self.sync_target_to_tcp()
 
@@ -587,22 +592,45 @@ class ArmController:
 
     def go_home(self):
 
-        self.data.qpos[:6] = (
-            self.home
+        self.joint_trajectory.start(
+            self.data.qpos[:6].copy(),
+            self.home.copy(),
+            duration=2.5
         )
 
-        self.apply_joint_limits()
+        self.mode = "JOINT"
+
+        print("\nSmooth HOME trajectory started.")
+
+    # ========================================================
+    # READ ROBOT STATE
+    # ========================================================
+
+    def get_state(self):
 
         mujoco.mj_forward(
             self.model,
             self.data
         )
 
-        self.sync_target_to_tcp()
+        tcp = self.data.site_xpos[
+            self.tcp_id
+        ].copy()
 
-        print(
-            "\nHOME position."
-        )
+        target = self.target_position.copy()
+
+        return {
+            "joint_positions": self.data.qpos[:6].copy(),
+            "tcp_position": tcp,
+            "target_position": target,
+            "position_error": float(
+                np.linalg.norm(target - tcp)
+            ),
+            "mode": self.mode,
+            "trajectory_active": (
+                self.joint_trajectory.active
+            )
+        }
 
     # ========================================================
     # CHANGE MODE
@@ -610,64 +638,43 @@ class ArmController:
 
     def set_mode(self, mode):
 
+        if mode not in ["JOINT", "WORLD", "TOOL"]:
+            raise ValueError(
+                "Mode must be JOINT, WORLD, or TOOL."
+            )
+
+        self.joint_trajectory.cancel()
+
         self.mode = mode
 
-        # ----------------------------------------------------
-        # Always synchronize target when entering Cartesian
-        # control.
-        # ----------------------------------------------------
-
-        if mode in [
-            "WORLD",
-            "TOOL"
-        ]:
-
+        if mode in ["WORLD", "TOOL"]:
             self.sync_target_to_tcp()
 
-        print(
-            f"\nMODE: {self.mode}"
-        )
+        print(f"\nMODE: {self.mode}")
 
     # ========================================================
-    # PROCESS KEY
+    # PROCESS KEYBOARD INPUT
     # ========================================================
 
     def process_key(self, key):
 
-        # ----------------------------------------------------
-        # EXIT
-        # ----------------------------------------------------
-
         if key == "q":
-
             return False
 
         # ----------------------------------------------------
-        # MODE
+        # Mode selection
         # ----------------------------------------------------
 
         if key == "j":
-
-            self.set_mode(
-                "JOINT"
-            )
-
+            self.set_mode("JOINT")
             return True
 
         if key == "w":
-
-            self.set_mode(
-                "WORLD"
-            )
-
+            self.set_mode("WORLD")
             return True
 
         if key == "t":
-
-            self.set_mode(
-                "TOOL"
-            )
-
+            self.set_mode("TOOL")
             return True
 
         # ----------------------------------------------------
@@ -675,9 +682,7 @@ class ArmController:
         # ----------------------------------------------------
 
         if key == "h":
-
             self.go_home()
-
             return True
 
         # ----------------------------------------------------
@@ -686,7 +691,6 @@ class ArmController:
 
         if self.mode == "JOINT":
 
-            # Select joint
             if key in "123456":
 
                 self.selected_joint = (
@@ -695,24 +699,14 @@ class ArmController:
 
                 print(
                     "\nSelected joint:",
-                    JOINT_NAMES[
-                        self.selected_joint
-                    ]
+                    JOINT_NAMES[self.selected_joint]
                 )
 
-            # Positive
             elif key == "+":
+                self.move_joint(+1)
 
-                self.move_joint(
-                    +1
-                )
-
-            # Negative
             elif key == "-":
-
-                self.move_joint(
-                    -1
-                )
+                self.move_joint(-1)
 
         # ----------------------------------------------------
         # WORLD MODE
@@ -721,46 +715,22 @@ class ArmController:
         elif self.mode == "WORLD":
 
             if key == "x":
-
-                self.move_world(
-                    0,
-                    +1
-                )
+                self.move_world(0, +1)
 
             elif key == "X":
-
-                self.move_world(
-                    0,
-                    -1
-                )
+                self.move_world(0, -1)
 
             elif key == "y":
-
-                self.move_world(
-                    1,
-                    +1
-                )
+                self.move_world(1, +1)
 
             elif key == "Y":
-
-                self.move_world(
-                    1,
-                    -1
-                )
+                self.move_world(1, -1)
 
             elif key == "z":
-
-                self.move_world(
-                    2,
-                    +1
-                )
+                self.move_world(2, +1)
 
             elif key == "Z":
-
-                self.move_world(
-                    2,
-                    -1
-                )
+                self.move_world(2, -1)
 
         # ----------------------------------------------------
         # TOOL MODE
@@ -769,46 +739,22 @@ class ArmController:
         elif self.mode == "TOOL":
 
             if key == "x":
-
-                self.move_tool(
-                    0,
-                    +1
-                )
+                self.move_tool(0, +1)
 
             elif key == "X":
-
-                self.move_tool(
-                    0,
-                    -1
-                )
+                self.move_tool(0, -1)
 
             elif key == "y":
-
-                self.move_tool(
-                    1,
-                    +1
-                )
+                self.move_tool(1, +1)
 
             elif key == "Y":
-
-                self.move_tool(
-                    1,
-                    -1
-                )
+                self.move_tool(1, -1)
 
             elif key == "z":
-
-                self.move_tool(
-                    2,
-                    +1
-                )
+                self.move_tool(2, +1)
 
             elif key == "Z":
-
-                self.move_tool(
-                    2,
-                    -1
-                )
+                self.move_tool(2, -1)
 
         return True
 
@@ -821,16 +767,11 @@ class ArmController:
         tcp = self.get_tcp_position()
 
         target_error = (
-            self.target_position
-            -
-            tcp
+            self.target_position - tcp
         )
 
         error_mm = (
-            np.linalg.norm(
-                target_error
-            )
-            * 1000.0
+            np.linalg.norm(target_error) * 1000.0
         )
 
         print(
@@ -853,56 +794,29 @@ class ArmController:
 
 def main():
 
-    print(
-        "=" * 80
-    )
-
-    print(
-        " CUSTOM 6-DOF ROBOTIC ARM"
-    )
-
-    print(
-        " STABLE KINEMATIC CONTROLLER"
-    )
-
-    print(
-        "=" * 80
-    )
+    print("=" * 80)
+    print(" CUSTOM 6-DOF ROBOTIC ARM")
+    print(" KINEMATIC CONTROLLER")
+    print("=" * 80)
 
     # --------------------------------------------------------
-    # Load MuJoCo model
+    # Load model
     # --------------------------------------------------------
 
     model = mujoco.MjModel.from_xml_path(
         MODEL_PATH
     )
 
-    data = mujoco.MjData(
-        model
-    )
+    data = mujoco.MjData(model)
 
-    print()
-    print(
-        "Model loaded."
-    )
+    print("\nModel loaded.")
 
-    print(
-        "Bodies :",
-        model.nbody
-    )
-
-    print(
-        "Joints:",
-        model.njnt
-    )
-
-    print(
-        "DOFs   :",
-        model.nv
-    )
+    print("Bodies :", model.nbody)
+    print("Joints :", model.njnt)
+    print("DOFs   :", model.nv)
 
     # --------------------------------------------------------
-    # Controller
+    # Create controller
     # --------------------------------------------------------
 
     controller = ArmController(
@@ -914,88 +828,31 @@ def main():
     # Controls
     # --------------------------------------------------------
 
-    print()
-    print(
-        "CONTROLS"
-    )
+    print("\nCONTROLS")
+    print("-" * 80)
 
-    print(
-        "-" * 80
-    )
+    print("j       : JOINT MODE")
+    print("w       : WORLD XYZ MODE")
+    print("t       : TOOL XYZ MODE")
 
-    print(
-        "j : JOINT MODE"
-    )
+    print("\nJOINT MODE")
+    print("1-6     : Select joint")
+    print("+ / -   : Move selected joint")
 
-    print(
-        "w : WORLD XYZ MODE"
-    )
+    print("\nWORLD / TOOL MODE")
+    print("x / X   : +X / -X")
+    print("y / Y   : +Y / -Y")
+    print("z / Z   : +Z / -Z")
 
-    print(
-        "t : TOOL XYZ MODE"
-    )
+    print("\nOTHER")
+    print("h       : HOME")
+    print("q       : EXIT")
 
-    print()
+    print("\nCartesian step:",
+          XYZ_STEP * 1000, "mm")
 
-    print(
-        "JOINT MODE"
-    )
-
-    print(
-        "1-6   : select joint"
-    )
-
-    print(
-        "+ / - : move selected joint"
-    )
-
-    print()
-
-    print(
-        "WORLD / TOOL MODE"
-    )
-
-    print(
-        "x / X : +X / -X"
-    )
-
-    print(
-        "y / Y : +Y / -Y"
-    )
-
-    print(
-        "z / Z : +Z / -Z"
-    )
-
-    print()
-
-    print(
-        "h : HOME"
-    )
-
-    print(
-        "q : EXIT"
-    )
-
-    print()
-
-    print(
-        "Cartesian step:",
-        XYZ_STEP * 1000,
-        "mm"
-    )
-
-    print(
-        "Maximum IK joint step:",
-        np.rad2deg(MAX_JOINT_STEP),
-        "deg"
-    )
-
-    print()
-
-    print(
-        "Starting MuJoCo viewer..."
-    )
+    print("Maximum IK joint step:",
+          np.rad2deg(MAX_JOINT_STEP), "deg")
 
     # --------------------------------------------------------
     # Keyboard
@@ -1006,6 +863,8 @@ def main():
     # --------------------------------------------------------
     # Viewer
     # --------------------------------------------------------
+
+    print("\nStarting MuJoCo viewer...")
 
     with mujoco.viewer.launch_passive(
         model,
@@ -1018,85 +877,33 @@ def main():
 
             while viewer.is_running():
 
-                # ------------------------------------------------
-                # Keyboard
-                # ------------------------------------------------
-
+                # Keyboard input
                 key = keyboard.get_key()
 
                 if key is not None:
 
-                    running = (
-                        controller.process_key(
-                            key
-                        )
-                    )
+                    running = controller.process_key(key)
 
                     if not running:
-
                         break
 
-                # ------------------------------------------------
-                # Cartesian IK
-                #
-                # Only run when target differs from TCP.
-                # ------------------------------------------------
+                # Run all controller logic
+                controller.update(DT)
 
-                if controller.mode in [
-                    "WORLD",
-                    "TOOL"
-                ]:
-
-                    tcp = (
-                        controller.get_tcp_position()
-                    )
-
-                    target_error = (
-                        controller.target_position
-                        -
-                        tcp
-                    )
-
-                    # Only solve IK when there is an
-                    # actual Cartesian target error.
-                    if np.linalg.norm(
-                        target_error
-                    ) > POSITION_TOLERANCE:
-
-                        controller.solve_ik(
-                            controller.target_position
-                        )
-
-                # ------------------------------------------------
-                # Status
-                # ------------------------------------------------
-
+                # Display status
                 controller.print_status()
 
-                # ------------------------------------------------
-                # Viewer
-                # ------------------------------------------------
-
+                # Update viewer
                 viewer.sync()
 
-                # ------------------------------------------------
                 # Controller rate
-                # ------------------------------------------------
-
-                time.sleep(
-                    DT
-                )
+                time.sleep(DT)
 
         finally:
 
             keyboard.stop()
 
-    print()
-    print()
-
-    print(
-        "Controller stopped."
-    )
+    print("\n\nController stopped.")
 
 
 # ============================================================
@@ -1104,5 +911,4 @@ def main():
 # ============================================================
 
 if __name__ == "__main__":
-
     main()
